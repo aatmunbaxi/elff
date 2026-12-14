@@ -9,6 +9,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'elff-store)
+(require 'elff-apply)
 (require 'elff-complete)
 (require (quote elff-test-helper))
 
@@ -23,6 +24,29 @@
     (should (equal (elff-preset-name p) "phone"))
     (should (null (elff-input-file (car (elff-cmd-inputs c)))))
     (should (equal (elff-output-file (car (elff-cmd-outputs c))) "{base}-720p.mp4"))))
+
+(ert-deftest elff-store-preset-keeps-outside-inputs ()
+  "A preset drops the main input file but keeps each outside input."
+  (let* ((cmd (elff-cmd-from-plist
+               '(:inputs ((:file "/n/a.mkv" :opts (("ss" . "10")))
+                          (:file "{base}.commentary.m4a" :kind media
+                           :opts (("itsoffset" . "0.5")))
+                          (:file "/n/chapters.txt" :kind metadata))
+                 :outputs ((:file "{base}-out.mkv")))))
+         (c (elff-preset-to-cmd (elff-preset-from-cmd "dub" nil cmd)))
+         (ins (elff-cmd-inputs c)))
+    (should (= (length ins) 3))
+    (should (null (elff-input-file (nth 0 ins))))
+    (should (eq (elff-input-kind (nth 0 ins)) 'main))
+    (should (equal (elff-input-opts (nth 0 ins)) '(("ss" . "10"))))
+    (should (equal (elff-input-file (nth 1 ins)) "{base}.commentary.m4a"))
+    (should (eq (elff-input-kind (nth 1 ins)) 'media))
+    (should (equal (elff-input-opts (nth 1 ins)) '(("itsoffset" . "0.5"))))
+    (should (equal (elff-input-file (nth 2 ins)) "/n/chapters.txt"))
+    (should (eq (elff-input-kind (nth 2 ins)) 'metadata))
+    ;; Applied to a new file, the pattern gives that file its own input.
+    (should (equal (elff-input-file (nth 1 (elff-cmd-inputs (elff-apply c "/m/b.mkv"))))
+                   "/m/b.commentary.m4a"))))
 
 (ert-deftest elff-store-file-io ()
   (let* ((dir (make-temp-file "fft" t))

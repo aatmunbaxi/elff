@@ -31,14 +31,17 @@
 
 (defun elff-preset-from-cmd (name description cmd)
   "Return a preset with NAME and DESCRIPTION for the command CMD.
-The preset does not keep the input files of CMD."
-  (let ((plist (elff-cmd-to-plist (elff-cmd-copy cmd))))
+The preset does not keep the first input file of CMD.  It keeps the
+options of that input.  It keeps each outside input as it is, with its
+name pattern and its kind."
+  (let* ((plist (elff-cmd-to-plist (elff-cmd-copy cmd)))
+         (inputs (plist-get plist :inputs)))
     (setq plist (plist-put
                  plist :inputs
-                 (mapcar (lambda (in)
-                           (list :opts (plist-get in :opts)
-                                 :extra (plist-get in :extra)))
-                         (plist-get plist :inputs))))
+                 (when inputs
+                   (cons (list :opts (plist-get (car inputs) :opts)
+                               :extra (plist-get (car inputs) :extra))
+                         (cdr inputs)))))
     (cons name (cons :description (cons description plist)))))
 
 (defun elff-preset-name (preset)
