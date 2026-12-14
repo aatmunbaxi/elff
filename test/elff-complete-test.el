@@ -228,11 +228,5 @@ values.  The macro binds the variable `prompts' to the list of value prompts."
                  "[v1]")))
       (should (equal (elff-read-pad "Pad: " pads) "[v1]")))))
 
-(ert-deftest elff-complete-history-text-one-line ()
-  "A wrapped shell command shows as one line in the history."
-  (should (equal (elff--history-text
-                  '(:shell "ffmpeg -i a.mkv \\\n    -c:v libx264 \\\n    out.mp4"))
-                 "ffmpeg -i a.mkv -c:v libx264 out.mp4")))
-
 (provide 'elff-complete-test)
 ;;; elff-complete-test.el ends here

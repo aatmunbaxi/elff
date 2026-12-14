@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'elff-render)
 (require 'elff-test-helper)
 (require 'elff-probe)
@@ -182,8 +183,9 @@ continuations, so the tests use a real shell."
     (butlast (split-string out "\0"))))
 
 (ert-deftest elff-render-wrap-round-trips ()
+  "If every argument fits in a line, a shell reads the text again."
   (skip-unless (executable-find "sh"))
-  (dolist (width '(1 20 40 80 1000))
+  (dolist (width '(80 120 1000))
     (let ((text (elff-render-wrap elff-render-test--long-argv width)))
       (should (equal (elff-render-test--sh-split text)
                      (cdr elff-render-test--long-argv))))))
@@ -193,29 +195,62 @@ continuations, so the tests use a real shell."
   (let ((argv '("printf" "%s|" "my file's $HOME.mkv" "-x" "a\\b" "{x,y}" "*" "")))
     (should (equal (shell-command-to-string
                     (concat "sh -c " (shell-quote-argument
-                                      (elff-render-wrap argv 10))))
+                                      (elff-render-wrap argv 40))))
                    "my file's $HOME.mkv|-x|a\\b|{x,y}|*||"))))
 
 (ert-deftest elff-render-wrap-fits-width ()
-  "Each line fits the width unless one unit is too long for any line."
-  (let ((lines (split-string (elff-render-wrap elff-render-test--long-argv 40) "\n")))
-    (should (> (length lines) 1))
-    (dolist (line lines)
-      (unless (string-match-p "filter_complex" line)
-        (should (<= (length line) 40))))
-    (should (string-suffix-p " \\" (car lines)))
-    (should-not (string-suffix-p "\\" (car (last lines))))
-    (should (string-prefix-p "    " (cadr lines)))))
+  "Each line fits the width, also a line with a long argument."
+  (dolist (width '(1 20 40 60))
+    (let ((lines (split-string (elff-render-wrap elff-render-test--long-argv width) "\n")))
+      (should (> (length lines) 1))
+      (dolist (line lines)
+        (should (<= (length line) (max width 20))))
+      (should (string-suffix-p " \\" (car lines)))
+      (should-not (string-suffix-p "\\" (car (last lines)))))))
 
-(ert-deftest elff-render-wrap-keeps-option-and-value ()
-  (let ((lines (split-string (elff-render-wrap elff-render-test--long-argv 1) " \\\\\n *")))
-    (should (member "-ss -2" lines))
-    (should (member "-i 'my file'\\''s $HOME.mkv'" lines))
-    (should (member "-c:v libx264" lines))
-    ;; A flag before another option, or before the output file, is a
-    ;; unit alone only when the next argument is an option.
-    (should (member "-y" lines))
-    (should (member "-an 'out [1].mp4'" lines))))
+(ert-deftest elff-render-wrap-units ()
+  "An option and its value make one unit.  A flag before an option is alone."
+  (let ((units (elff--wrap-units elff-render-test--long-argv)))
+    (should (member "-ss -2" units))
+    (should (member "-i 'my file'\\''s $HOME.mkv'" units))
+    (should (member "-c:v libx264" units))
+    (should (member "-y" units))
+    ;; A flag before the output file joins it.  This changes only the layout.
+    (should (member "-an 'out [1].mp4'" units))))
+
+(ert-deftest elff-render-wrap-folds-long-path ()
+  "A path longer than a line breaks after a slash, with no backslash."
+  (let* ((path "/home/someone/Videos/Recordings/2026/December/the-input-file.mkv")
+         (argv (list "ffmpeg" "-hide_banner" "-i" path "-c:v" "libx264" "/tmp/out.mp4"))
+         (lines (split-string (elff-render-wrap argv 40) "\n"))
+         (folded (cl-remove-if-not
+                  (lambda (l) (string-prefix-p elff--fold-indent l)) lines)))
+    (dolist (line lines)
+      (should (<= (length line) 40)))
+    (should folded)
+    ;; The line before each folded line ends at a slash, not with " \".
+    (let ((prev nil))
+      (dolist (line lines)
+        (when (and prev (string-prefix-p elff--fold-indent line))
+          (should (string-suffix-p "/" prev)))
+        (setq prev line)))
+    ;; The argument after the path starts a new line.
+    (should (member (concat elff--wrap-indent "-c:v libx264 /tmp/out.mp4") lines))
+    ;; The folded pieces give the path again.
+    (should (string-search
+             path
+             (replace-regexp-in-string
+              (concat "\n" elff--fold-indent) ""
+              (elff-render-wrap argv 40))))))
+
+(ert-deftest elff-render-fold-no-break-place ()
+  "Text with no slash and no space breaks at the width."
+  (let ((lines (elff--fold (make-string 50 ?x) 20)))
+    (should (equal (car lines) (make-string 20 ?x)))
+    (dolist (line lines)
+      (should (<= (length line) 20)))
+    (should (equal (apply #'concat (mapcar #'string-trim lines))
+                   (make-string 50 ?x)))))
 
 (ert-deftest elff-render-wrap-short-is-one-line ()
   (let ((argv '("ffmpeg" "-i" "a.mkv" "out.mp4")))

@@ -17,6 +17,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'subr-x)
 (require 'elff-custom)
 (require 'elff-model)
 (require 'elff-streams)
@@ -246,23 +247,56 @@ is a unit alone."
               units)))
     (nreverse units)))
 
-(defun elff-render-wrap (argv width)
-  "Return ARGV as shell text with lines of at most WIDTH characters.
-Lines break only between arguments, and never between an option and
-its value.  Each line but the last ends with \" \\\".  A POSIX shell
-splits the text back into ARGV.  A unit that is longer than WIDTH gets
-a line of its own."
+(defconst elff--fold-indent "        "
+  "The text at the start of each line that continues a folded argument.")
+
+(defun elff--fold (line width)
+  "Return LINE cut into a list of lines of at most WIDTH characters.
+A cut goes after the last \"/\" or before the last space that fits.  If
+no such place fits, the cut goes at WIDTH.  Each line after the first
+starts with `elff--fold-indent'."
   (let ((lines nil)
-        (line nil))
+        (min (1+ (length elff--fold-indent))))
+    (while (> (length line) width)
+      (let* ((head (substring line 0 width))
+             (slash (string-match-p "/[^/]*\\'" head))
+             (space (string-match-p " [^ ]*\\'" head))
+             (cut (cond ((and slash (>= slash min)) (1+ slash))
+                        ((and space (>= space min)) space)
+                        (t width))))
+        (push (substring line 0 cut) lines)
+        (setq line (concat elff--fold-indent
+                           (string-trim-left (substring line cut))))))
+    (nreverse (cons line lines))))
+
+(defun elff-render-wrap (argv width)
+  "Return ARGV as text to show in lines of at most WIDTH characters.
+Lines break between arguments, and never between an option and its
+value.  Such a line ends with \" \\\", as in a shell.  An argument that
+does not fit in one line is folded with `elff--fold'.  A folded line
+has no \" \\\", so a shell cannot read the text again.  The argument
+after a folded argument starts a new line.  The text is only for
+display.  A WIDTH less than 20 counts as 20."
+  (let* ((width (max width 20))
+         ;; Leave room for the " \" at the end of each line.
+         (room (- width 2))
+         (lines nil)
+         (line nil)
+         (folded nil))
     (dolist (unit (elff--wrap-units argv))
       (cond ((null line) (setq line unit))
-            ;; Leave room for the " \" at the end of the line.
-            ((<= (+ (length line) 1 (length unit) 2) width)
+            ((and (not folded)
+                  (<= (+ (length line) 1 (length unit)) room))
              (setq line (concat line " " unit)))
-            (t (push line lines)
-               (setq line (concat elff--wrap-indent unit)))))
+            (t (push (concat line " \\") lines)
+               (setq line (concat elff--wrap-indent unit))))
+      (setq folded (> (length line) room))
+      (when folded
+        (let ((parts (elff--fold line room)))
+          (setq lines (append (reverse (butlast parts)) lines))
+          (setq line (car (last parts))))))
     (when line (push line lines))
-    (mapconcat #'identity (nreverse lines) " \\\n")))
+    (mapconcat #'identity (nreverse lines) "\n")))
 
 (provide 'elff-render)
 ;;; elff-render.el ends here

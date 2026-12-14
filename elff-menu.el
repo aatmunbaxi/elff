@@ -149,9 +149,9 @@ Return nil if the check is off or the command has no filters."
       (error nil))))
 
 (defun elff--display-command (argv)
-  "Return ARGV as shell text to show to the user.
+  "Return ARGV as text for the menu header.
 If `elff-wrap-command' is non-nil, the lines fit the width of the
-selected frame."
+selected frame.  The menu window has the width of the frame."
   (if elff-wrap-command
       (elff-render-wrap argv (1- (frame-width)))
     (elff-render-display argv)))
@@ -466,7 +466,7 @@ Signal a `user-error' if Emacs cannot find the ffmpeg program."
 
 (defun elff--copy-session (session)
   "Copy the command of SESSION for its first file to the kill ring."
-  (kill-new (elff--display-command
+  (kill-new (elff-render-display
              (elff-render (elff-session-preview session))))
   (message "The command is in the kill ring"))
 
@@ -491,7 +491,7 @@ Signal a `user-error' if SESSION has more than one file."
     (with-current-buffer buffer
       (elff-edit-mode)
       (erase-buffer)
-      (insert (elff--display-command
+      (insert (elff-render-display
                (elff-render (elff-session-preview session))))
       (setq header-line-format
             (substitute-command-keys

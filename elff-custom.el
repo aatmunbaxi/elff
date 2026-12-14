@@ -124,10 +124,11 @@ errors in the filter options before you run the command."
   :type (quote boolean))
 
 (defcustom elff-wrap-command t
-  "Non-nil means a long command shows on more than one line.
-The lines break only between arguments.  Each line but the last ends
-with a backslash, so a shell still reads the text as one command.  This
-applies to the menu header, the copy command, and the edit buffer."
+  "Non-nil means a long command in the menu header shows on more lines.
+The lines fit the width of the frame.  A line breaks between arguments
+if possible.  An argument that is too long, such as a long path, breaks
+after a \"/\".  The copy command and the edit buffer always show the
+command on one line."
   :type 'boolean)
 
 (defcustom elff-filter-check-timeout 5

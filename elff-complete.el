@@ -353,11 +353,8 @@ Signal a `user-error' if no preset exists."
             all))))
 
 (defun elff--history-text (entry)
-  "Return the command text of the history ENTRY on one line.
-The text is only a label.  A wrapped :shell command shows with its line
-continuations joined."
-  (or (when-let* ((shell (plist-get entry :shell)))
-        (replace-regexp-in-string "[ \t]*\\\\\n[ \t]*" " " shell))
+  "Return the command text of the history ENTRY."
+  (or (plist-get entry :shell)
       (elff-render-display
        (elff-render (elff-cmd-from-plist
                                  (plist-get entry :cmd))))))
