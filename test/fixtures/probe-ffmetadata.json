@@ -1,0 +1,21 @@
+{
+    "streams": [
+
+    ],
+    "format": {
+        "filename": "/tmp/tmp.SG7gaq2zST/meta.txt",
+        "nb_streams": 0,
+        "nb_programs": 0,
+        "nb_stream_groups": 0,
+        "format_name": "ffmetadata",
+        "format_long_name": "FFmpeg metadata in text",
+        "start_time": "0.000000",
+        "duration": "1.000000",
+        "size": "77",
+        "bit_rate": "616",
+        "probe_score": 100,
+        "tags": {
+            "title": "Demo"
+        }
+    }
+}

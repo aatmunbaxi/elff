@@ -1,0 +1,9 @@
+#+title: elff
+* elff: An ffmpeg client inside emacs
+
+[[./image/preview.png]]
+
+Elff is a transient-based porcelain for the ffmpeg program. It can do
+single-output ffmpeg operations involving A/V stream transcoding, trimming,
+extraction, metadata writing, and filter chain/graph construction. It can work
+on individual files or batches, performing the same operation on each file.

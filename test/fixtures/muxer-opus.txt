@@ -1,0 +1,4 @@
+Muxer opus [Ogg Opus]:
+    Common extensions: opus.
+    Mime type: audio/ogg.
+    Default audio codec: opus.
