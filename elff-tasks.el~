@@ -1,0 +1,446 @@
+;;; elff-tasks.el --- Task logic for elff  -*- lexical-binding: t; -*-
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; A task is one type of work, for example convert or trim.  This file
+;; makes a new command for each task.  It also gives the setters that
+;; change a command.
+;;
+;; A setter changes the command and returns it.  If the change makes a
+;; conflict, the setter signals a `user-error' and does not change the
+;; command.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'elff-model)
+(require 'elff-streams)
+(require 'elff-probe)
+(require 'elff-data)
+(require 'elff-caps)
+
+(defconst elff-tasks '(convert scale trim audio subtitles)
+  "The tasks that the menu offers, in menu order.")
+
+;;;; New commands
+
+(defun elff--first-stream (media type)
+  "Return the first stream of TYPE in MEDIA, or nil if MEDIA has none."
+  (cl-find type (elff-media-streams media)
+           :key #'elff-stream-type))
+
+(defun elff--task-output (task media)
+  "Return the output for a new command of TASK on MEDIA."
+  (pcase task
+    ('audio
+     (let ((s (or (elff--first-stream media 'audio)
+                  (user-error "This file has no audio stream"))))
+       (make-elff-output
+        :file (format "{base}-audio.%s"
+                      (or (cdr (assoc (elff-stream-codec s)
+                                      elff-data-audio-extensions))
+                          "mka"))
+        :streams (list (elff-entry-new (elff-stream-spec s)))
+        :opts (list (cons "c:a" "copy")))))
+    ('subtitles
+     (let* ((s (or (elff--first-stream media 'subtitle)
+                   (user-error "This file has no subtitle stream")))
+            (ext (cond ((not (elff-stream-bitmap-p s)) "srt")
+                       ((equal (elff-stream-codec s) "hdmv_pgs_subtitle")
+                        "sup")
+                       (t "mks"))))
+       (make-elff-output
+        :file (format "{base}-subtitles.%s" ext)
+        :streams (list (elff-entry-new (elff-stream-spec s)))
+        :opts (list (cons "c:s" (if (equal ext "srt") "srt" "copy"))))))
+    (_ (make-elff-output :file (format "{base}-%s.{ext}" task)))))
+
+(defun elff-task-new (task media)
+  "Return a new command for TASK on the file that MEDIA describes.
+The input file of the command is empty.  The function
+`elff-apply' sets it."
+  (make-elff-cmd
+   :global (list (list "hide_banner") (list "nostats")
+                 (cons "progress" "pipe:1") (list "n"))
+   :inputs (list (make-elff-input :file "" :kind 'main))
+   :outputs (list (elff--task-output task media))))
+
+(defun elff--switch-default (current old new)
+  "Return the value for a task switch.
+CURRENT is the value in the command.  OLD is the default of the old
+task.  NEW is the default of the new task.  If CURRENT is OLD, the user
+did not change the value, so return NEW.  If not, return CURRENT."
+  (if (equal current old) new current))
+
+(defun elff-task-switch (cmd media from task)
+  "Return a copy of CMD for TASK on the file that MEDIA describes.
+FROM is the old task of CMD.  A nil FROM means `convert'.  The copy
+keeps all values that the user set.  The output name, the streams, and
+the codec options that are still the defaults of FROM get the defaults
+of TASK.  The function
+`elff-set-chain' has the same copy rule: if filters change
+streams of a type, the copy encoder for that type goes away.  CMD does
+not change.  Signal a `user-error' if MEDIA has no stream for TASK, or
+if the copy has a conflict, for example fast trim with filters."
+  (let* ((new (elff-cmd-copy cmd))
+         (out (car (elff-cmd-outputs new)))
+         (from (elff--task-output
+                (or from 'convert) media))
+         (to (elff--task-output task media))
+         (opts (elff-output-opts out)))
+    (dolist (name (delete-dups
+                   (mapcar #'car (append (elff-output-opts from)
+                                         (elff-output-opts to)))))
+      (setq opts (elff--set-opt
+                  opts name
+                  (elff--switch-default
+                   (elff-opt-get opts name)
+                   (elff-opt-get (elff-output-opts from) name)
+                   (elff-opt-get (elff-output-opts to) name)))))
+    (setf (elff-output-opts out) opts
+          (elff-output-file out)
+          (elff--switch-default (elff-output-file out)
+                                (elff-output-file from)
+                                (elff-output-file to)))
+    (elff-output-set-sources out (elff--switch-default
+                                  (elff-output-sources out)
+                                  (elff-output-sources from)
+                                  (elff-output-sources to)))
+    (let ((graph-types (elff--graph-types (elff-cmd-graph new))))
+      (dolist (type '(video audio))
+        (when (or (elff--output-filters out type) (memq type graph-types))
+          (elff--drop-copy out type)))
+      (elff--check-output out graph-types))
+    new))
+
+(defun elff-task-sections (task)
+  "Return the list of tasks for the menu sections, with TASK first."
+  (cons task (remq task elff-tasks)))
+
+;;;; Conflicts
+
+(defun elff--label-type (label)
+  "Return the stream type of LABEL, or nil if LABEL has no known type.
+LABEL is a stream specifier such as \"0:v:0\" or \"0:a?\", or the
+label of a filter pad such as \"v1\" or \"a2\".  The type is
+`video' or `audio'."
+  (when (or (string-match "\\`[0-9]+:\\([va]\\)\\(?:[:?]\\|\\'\\)" label)
+            (string-match "\\`\\([va]\\)[0-9]+\\'" label))
+    (if (equal (match-string 1 label) "v") 'video 'audio)))
+
+(defun elff--graph-types (graph)
+  "Return the stream types of the filter outputs in GRAPH."
+  (delete-dups
+   (delq nil (mapcar #'elff--label-type
+                     (mapcan (lambda (step)
+                               (copy-sequence (elff-chain-out step)))
+                             graph)))))
+
+(defun elff--check-output (out &optional graph-types)
+  "Signal a `user-error' if the output OUT has a conflict.
+GRAPH-TYPES is the list of stream types that the filter graph of the
+command gives.  The streams of these types need encoding."
+  (let ((opts (elff-output-opts out)))
+    (when (and (equal (elff-opt-get opts "c") "copy")
+               (or (elff-output-vfilters out)
+                   (elff-output-afilters out)
+                   graph-types)
+               (not (assoc "scale" (elff-output-vfilters out))))
+      (user-error "Fast trim copies the streams.  It cannot use filters.  Use accurate trim"))
+    (when (assoc "scale" (elff-output-vfilters out))
+      (when (equal (elff-opt-get opts "c") "copy")
+        (user-error "Fast trim copies the streams.  It cannot scale the video.  Use accurate trim"))
+      (when (equal (elff-opt-get opts "c:v") "copy")
+        (user-error "The video copy option cannot scale the video.  Select a video encoder")))
+    (dolist (type '(video audio))
+      (when (and (equal (elff-opt-get
+                         opts (elff--codec-opt type))
+                        "copy")
+                 (or (elff--output-filters out type)
+                     (memq type graph-types))
+                 (not (and (eq type 'video)
+                           (assoc "scale" (elff-output-vfilters out)))))
+        (user-error "Filters need encoding.  Select a %s encoder, not copy" type)))
+    (when (and (equal (elff-opt-get opts "c") "copy")
+               (elff-opt-get opts "c:v")
+               (not (equal (elff-opt-get opts "c:v") "copy")))
+      (user-error "Fast trim copies the streams.  It cannot change the video codec.  Use accurate trim"))))
+
+(defun elff--update-output (cmd fn)
+  "Change the first output of CMD with FN and return CMD.
+FN takes a copy of the output and returns the changed output.  If the
+changed output has a conflict, signal a `user-error' and keep CMD.
+The filter graph of CMD is part of the check."
+  (let* ((old (car (elff-cmd-outputs cmd)))
+         (new (funcall fn (elff--output-copy old))))
+    (elff--check-output
+     new (elff--graph-types (elff-cmd-graph cmd)))
+    (setf (elff-cmd-outputs cmd)
+          (cons new (cdr (elff-cmd-outputs cmd))))
+    cmd))
+
+(defun elff--output-copy (out)
+  "Return a deep copy of the output OUT."
+  (car (elff-cmd-outputs
+        (elff-cmd-copy (make-elff-cmd :outputs (list out))))))
+
+(defun elff--set-opt (opts name value)
+  "Return OPTS with NAME set to VALUE, or without NAME if VALUE is nil."
+  (if value
+      (elff-opt-set opts name value)
+    (elff-opt-del opts name)))
+
+;;;; Timestamps
+
+(defconst elff--timestamp-regexps
+  '("\\`[0-9]+\\(?:\\.[0-9]+\\)?\\(s\\|ms\\|us\\)?\\'"
+    "\\`\\(?:[0-9]+:[0-5]?[0-9]\\|[0-5]?[0-9]\\):[0-5][0-9]\\(?:\\.[0-9]+\\)?\\'")
+  "The forms of a time value that ffmpeg accepts.
+The first form is a number of seconds with an optional unit.  The
+second form is [H:]MM:SS with optional fractions of a second.  The
+minutes and the seconds are at most 59, as ffmpeg requires.")
+
+(defun elff-timestamp-valid-p (string)
+  "Return non-nil if STRING is a time value that ffmpeg accepts."
+  (and (stringp string)
+       (cl-some (lambda (re) (string-match-p re string))
+                elff--timestamp-regexps)))
+
+(defun elff-timestamp-seconds (string)
+  "Return the number of seconds in the time value STRING."
+  (if (string-match (car elff--timestamp-regexps) string)
+      (/ (string-to-number string)
+         (pcase (match-string 1 string)
+           ("ms" 1000.0) ("us" 1000000.0) (_ 1.0)))
+    (let ((total 0.0))
+      (dolist (part (split-string string ":"))
+        (setq total (+ (* total 60) (string-to-number part))))
+      total)))
+
+;;;; Setters
+
+(defun elff--output-filters (out type)
+  "Return the filter chain of the output OUT for TYPE.
+TYPE is `video' or `audio'."
+  (if (eq type 'video)
+      (elff-output-vfilters out)
+    (elff-output-afilters out)))
+
+(defun elff-chain-candidates (type)
+  "Return the names of the filters for a chain of TYPE.
+TYPE is `video' or `audio'.  A filter fits if its input and its output
+both have the one stream type TYPE."
+  (let (names)
+    (dolist (f (elff-caps-filters))
+      (when (and (equal (plist-get f :in) (list type))
+                 (equal (plist-get f :out) (list type)))
+        (push (plist-get f :name) names)))
+    (nreverse names)))
+
+(defun elff-cmd-chain (cmd type)
+  "Return the filter chain of CMD for TYPE.
+TYPE is `video' or `audio'.  The chain is a list of (NAME . ARGS)."
+  (elff--output-filters
+   (car (elff-cmd-outputs cmd)) type))
+
+(defun elff--refuse-graph (cmd)
+  "Signal a `user-error' if CMD has a filter graph."
+  (when (elff-cmd-graph cmd)
+    (user-error "This command has a filter graph.  Change the filters in the graph menu")))
+
+(defun elff-set-chain (cmd type filters)
+  "Set the filter chain of CMD for TYPE to FILTERS.
+TYPE is `video' or `audio'.  FILTERS is a list of (NAME . ARGS).  If
+FILTERS is not empty and the codec option of TYPE is copy, remove this
+option.  Signal a `user-error' if CMD has a filter graph."
+  (elff--refuse-graph cmd)
+  (elff--update-output
+   cmd
+   (lambda (out)
+     (if (eq type 'video)
+         (setf (elff-output-vfilters out) filters)
+       (setf (elff-output-afilters out) filters))
+     (if filters (elff--drop-copy out type) out))))
+
+(defun elff--drop-copy (out type)
+  "Remove the copy encoder for TYPE from the output OUT and return OUT.
+Filters of TYPE need encoding.  If the codec option of TYPE is copy,
+remove this option and show a message.  Then the encoder is the default
+of the container."
+  (let ((codec (elff--codec-opt type)))
+    (when (equal (elff-opt-get (elff-output-opts out) codec)
+                 "copy")
+      (setf (elff-output-opts out)
+            (elff-opt-del (elff-output-opts out) codec))
+      (message "Filters need encoding.  The %s encoder is now the default of the container"
+               type)))
+  out)
+
+(defun elff-set-scale (cmd w h)
+  "Set the scale filter of CMD to width W and height H.
+W and H are strings.  If both are nil, remove the scale filter.  An
+old scale filter keeps its place in the chain.  A new one goes at the
+end.  Signal a `user-error' if CMD has a filter graph."
+  (elff--refuse-graph cmd)
+  (elff--update-output
+   cmd
+   (lambda (out)
+     (let* ((chain (elff-output-vfilters out))
+            (new (and (or w h)
+                      (list "scale" (cons "w" (or w "-2"))
+                            (cons "h" (or h "-2")))))
+            (old (assoc "scale" chain)))
+       (setf (elff-output-vfilters out)
+             (cond ((null new) (cl-remove "scale" chain :key #'car :test #'equal))
+                   (old (mapcar (lambda (f) (if (eq f old) new f)) chain))
+                   (t (append chain (list new)))))
+       out))))
+
+(defun elff-set-trim (cmd start end mode)
+  "Set the trim times of CMD to START and END.
+START and END are time strings or nil.  MODE is `fast' or `accurate'.
+Fast mode copies the streams.  Accurate mode encodes them again."
+  (dolist (time (list start end))
+    (when (and time (not (elff-timestamp-valid-p time)))
+      (user-error "The time %s is not valid.  Use seconds (90) or H:MM:SS (1:30:00)"
+                  time)))
+  (when (and start end
+             (<= (elff-timestamp-seconds end)
+                 (elff-timestamp-seconds start)))
+    (user-error "The end time must be after the start time"))
+  (elff--update-output
+   cmd
+   (lambda (out)
+     (setf (elff-output-opts out)
+           (elff--set-opt (elff-output-opts out)
+                                      "c" (and (eq mode 'fast) "copy")))
+     out))
+  (let ((in (car (elff-cmd-inputs cmd))))
+    (setf (elff-input-opts in)
+          (elff--set-opt
+           (elff--set-opt (elff-input-opts in) "ss" start)
+           "to" end)))
+  cmd)
+
+(defun elff--codec-opt (type)
+  "Return the codec option name for streams of TYPE."
+  (pcase type ('video "c:v") ('audio "c:a") ('subtitle "c:s")))
+
+(defun elff-set-codec (cmd type encoder)
+  "Set the encoder of CMD for streams of TYPE to ENCODER.
+TYPE is `video', `audio', or `subtitle'.  If ENCODER is nil, remove
+the encoder option."
+  (elff--update-output
+   cmd
+   (lambda (out)
+     (setf (elff-output-opts out)
+           (elff--set-opt (elff-output-opts out)
+                                      (elff--codec-opt type) encoder))
+     out)))
+
+(defun elff-set-quality (cmd kind value)
+  "Set the video quality of CMD.
+KIND is `crf' or `bitrate'.  VALUE is a string, or nil to remove the
+option.  Each kind removes the other kind."
+  (elff--update-output
+   cmd
+   (lambda (out)
+     (let ((opts (elff-output-opts out)))
+       (setf (elff-output-opts out)
+             (pcase kind
+               ('crf (elff--set-opt
+                      (if value (elff-opt-del opts "b:v") opts)
+                      "crf" value))
+               ('bitrate (elff--set-opt
+                          (if value (elff-opt-del opts "crf") opts)
+                          "b:v" value))))
+       out))))
+
+(defun elff-set-container (cmd ext)
+  "Set the extension of the output name pattern of CMD to EXT."
+  (elff--update-output
+   cmd
+   (lambda (out)
+     (setf (elff-output-file out)
+           (concat (file-name-sans-extension (elff-output-file out))
+                   "." ext))
+     out)))
+
+(defun elff-set-streams (cmd specs)
+  "Set the streams of CMD to the stream specifiers SPECS.
+If SPECS is nil, the command has no -map option.  Then ffmpeg selects
+the streams."
+  (elff--update-output
+   cmd
+   (lambda (out) (elff-output-set-sources out specs))))
+
+(defun elff-set-option (cmd name value)
+  "Set the output option NAME of CMD to VALUE.
+If VALUE is nil, remove the option."
+  (elff--update-output
+   cmd
+   (lambda (out)
+     (setf (elff-output-opts out)
+           (elff--set-opt (elff-output-opts out) name value))
+     out)))
+
+(defun elff-set-overwrite (cmd overwrite)
+  "Make CMD write over files that exist if OVERWRITE is non-nil.
+If OVERWRITE is nil, ffmpeg stops when the output file exists."
+  (let ((from (if overwrite "n" "y"))
+        (to (if overwrite "y" "n")))
+    (setf (elff-cmd-global cmd)
+          (mapcar (lambda (o) (if (equal (car o) from) (list to) o))
+                  (elff-cmd-global cmd))))
+  cmd)
+
+(defun elff-set-output-pattern (cmd pattern)
+  "Set the output name pattern of CMD to PATTERN."
+  (elff--update-output
+   cmd
+   (lambda (out) (setf (elff-output-file out) pattern) out)))
+
+;;;; Warnings
+
+(defun elff--output-maps-type-p (out type)
+  "Return non-nil if the output OUT can have a stream of TYPE.
+TYPE is `video', `audio', or `subtitle'.  An output with no stream
+selection can have all types.  If every selected stream has a stream
+type, OUT can have TYPE only if one of them has this type."
+  (let ((maps (elff-output-sources out))
+        (letter (pcase type ('video "v") ('audio "a") (_ "s"))))
+    (or (null maps)
+        (cl-some (lambda (spec)
+                   (or (not (string-match "\\`[^:]+:\\([vas]\\):" spec))
+                       (equal (match-string 1 spec) letter)))
+                 maps))))
+
+(defun elff-cmd-warnings (cmd)
+  "Return a list of warnings for CMD.
+A warning tells that the output format cannot hold the codec of an
+encoder.  An encoder for a stream type that the output does not select
+gets no warning.  Warnings do not stop the command."
+  (let (warnings)
+    (dolist (out (elff-cmd-outputs cmd))
+      (let* ((ext (file-name-extension (elff-output-file out)))
+             (muxer (cdr (assoc ext elff-data-extension-muxers))))
+        (when muxer
+          (dolist (opt (elff-output-opts out))
+            (let ((type (pcase (car opt)
+                          ("c:v" 'video) ("c:a" 'audio) ("c:s" 'subtitle))))
+              (when (and type (cdr opt) (not (equal (cdr opt) "copy"))
+                         (elff--output-maps-type-p out type))
+                (let ((codec (elff-caps-encoder-codec (cdr opt))))
+                  (when (and codec
+                             (null (elff-codec-fits-p muxer codec type)))
+                    (push (format "The %s format cannot hold %s %s."
+                                  ext codec
+                                  (if (eq type 'subtitle) "subtitles" type))
+                          warnings)))))))))
+    (nreverse warnings)))
+
+(provide 'elff-tasks)
+;;; elff-tasks.el ends here

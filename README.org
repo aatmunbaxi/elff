@@ -1,9 +1,85 @@
-#+title: elff
-* elff: An ffmpeg client inside emacs
+#+title: elff: an ffmpeg client in emacs
 
 [[./image/preview.png]]
 
-Elff is a transient-based porcelain for the ffmpeg program. It can do
+Elff is a transient-based client for the ffmpeg program. It can do
 single-output ffmpeg operations involving A/V stream transcoding, trimming,
 extraction, metadata writing, and filter chain/graph construction. It can work
 on individual files or batches, performing the same operation on each file.
+* Features
+- Stateful menus of the ffmpeg command you're building
+- A submenu for each output stream, and default values for all streams
+  of one type.
+- A menu to build filter graphs, and a check of the filters before the command
+  runs. Filter chains can be constructed per-stream
+- Batches from marked files in Dired, with output name patterns.
+- An edit buffer to change the command before it runs.
+- Presets serialized as lisp data and a command history.
+
+* Installing
+** Requirements
+- Emacs 29.1 or later.
+- The transient package, version 0.8.0 or later.
+- The =ffmpeg= and =ffprobe= programs in your =PATH=.
+- The =mpv= program, if you want to preview a file. This program is optional.
+
+Emacs 29 and Emacs 30 include an older version of transient. Make sure
+that your package manager installs transient 0.8.0 or later.
+
+If =ffmpeg= or =ffprobe= is not in your =PATH=, set the full path in
+=elff-ffmpeg-program= or =elff-ffprobe-program=. To use a different
+preview program, set =elff-preview-program=.
+
+Elff is not on MELPA. Each recipe below gets the package from GitHub.
+
+** straight.el
+#+begin_src emacs-lisp
+(straight-use-package
+ '(elff :type git :host github :repo "aatmunbaxi/elff"
+        :files ("elff*.el") :depth 1))
+#+end_src
+
+If you use =use-package=, add this form instead:
+#+begin_src emacs-lisp
+(use-package elff
+  :straight (elff :type git :host github :repo "aatmunbaxi/elff"
+                  :files ("elff*.el") :depth 1))
+#+end_src
+** Doom Emacs
+In =packages.el=:
+   #+begin_src emacs-lisp
+(package! elff
+  :recipe (:host github :repo "aatmunbaxi/elff"
+           :files ("elff*.el") :depth 1))
+   #+end_src
+
+** Elpaca
+#+begin_src emacs-lisp
+(elpaca (elff :host github :repo "aatmunbaxi/elff"
+              :files ("elff*.el") :depth 1))
+#+end_src
+
+If you use =use-package= with Elpaca support, add this form instead:
+#+begin_src emacs-lisp
+(use-package elff
+  :ensure (:host github :repo "aatmunbaxi/elff"
+           :files ("elff*.el") :depth 1))
+#+end_src
+** Start elff
+Type =M-x elff=. In most buffers, elff asks for one input file.
+
+To use more than one file, open Dired and mark the input files. Then run =M-x
+elff=. Elff uses the marked files, or the file at point if no file has a mark.
+* Customizing
+- =elff-ffmpeg-program=, =elff-ffprobe-program=, and
+  =elff-preview-program= the programs that elff runs.
+- =elff-presets=  holds presets in your configuration.
+  =elff-presets-file= the file for presets that you save from the
+  menu.
+- =elff-history-length= ses the number of commands in the history.
+- =elff-filter-check= enables the filter check.
+  =elff-filter-check-timeout= sets the maximum time of a check.
+- =elff-wrap-command= shows a long command on more than one line.
+- The face =elff-command= sets the look of the command in the menu.
+* LLM Disclosure
+LLMs wrote code in the development of =elff=.
