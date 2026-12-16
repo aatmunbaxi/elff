@@ -74,6 +74,19 @@ DURATION is nil or not more than zero, or if ALIST has no time value."
           (goto-char (point-max))
           (insert text))))))
 
+(defun elff--set-header (label status)
+  "Show \"ffmpeg: LABEL  STATUS\" in the header line of the current buffer.
+Without STATUS, show \"ffmpeg: LABEL\".  The header line is a mode line
+format, so a \"%\" in it is a format code.  The text has \"%%\" for each
+\"%\".  Thus a status such as \"4%\" and a label such as \"100% done.mkv\"
+show as written."
+  (setq header-line-format
+        (replace-regexp-in-string
+         "%" "%%"
+         (if status (format "ffmpeg: %s  %s" label status)
+           (format "ffmpeg: %s" label))
+         t t)))
+
 (defun elff--run-buffer (label text)
   "Return a new run buffer for LABEL that shows the command TEXT."
   (let ((buffer (get-buffer-create (format "*ffmpeg: %s*" label))))
@@ -82,7 +95,7 @@ DURATION is nil or not more than zero, or if ALIST has no time value."
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert text "\n\n"))
-      (setq header-line-format (format "ffmpeg: %s" label)))
+      (elff--set-header label nil))
     buffer))
 
 ;;;; Processes
@@ -111,17 +124,19 @@ function that takes the percent done."
                 (elff--insert buffer text)
               (setq partial (concat partial text))
               (while (string-match "progress=[a-z]+\n" partial)
-                (let* ((block (substring partial 0 (match-end 0)))
+                ;; Keep the end of the block before the parse.  The
+                ;; parse calls `string-match', which changes the match
+                ;; data.
+                (let* ((end (match-end 0))
+                       (block (substring partial 0 end))
                        (percent (elff-progress-percent
                                  (elff-progress-parse block)
                                  duration)))
-                  (setq partial (substring partial (match-end 0)))
+                  (setq partial (substring partial end))
                   (when (buffer-live-p buffer)
                     (with-current-buffer buffer
-                      (setq header-line-format
-                            (if percent
-                                (format "ffmpeg: %s  %d%%" label percent)
-                              (format "ffmpeg: %s  running" label)))
+                      (elff--set-header
+                       label (if percent (format "%d%%" percent) "running"))
                       (force-mode-line-update)))
                   (when on-progress (funcall on-progress percent)))))))
          (sentinel
@@ -135,10 +150,9 @@ function that takes the percent done."
               (let ((code (process-exit-status proc)))
                 (when (buffer-live-p buffer)
                   (with-current-buffer buffer
-                    (setq header-line-format
-                          (format "ffmpeg: %s  %s" label
-                                  (if (eql code 0) "finished"
-                                    (format "failed (exit %d)" code))))))
+                    (elff--set-header
+                     label (if (eql code 0) "finished"
+                             (format "failed (exit %d)" code)))))
                 (if (eql code 0)
                     (message "ffmpeg finished: %s" label)
                   (display-buffer buffer)
